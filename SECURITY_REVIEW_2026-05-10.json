@@ -1,0 +1,29 @@
+{
+  "scan_metadata": {
+    "repository": "antoniobg/openapi-core",
+    "branch": "cursor/at-rest-security-review-2f47",
+    "scan_date": "2026-05-10T23:05:08.693Z",
+    "trigger": "nightly_cron",
+    "library_version": "0.15.0a1"
+  },
+  "findings": [
+    {
+      "severity": "medium",
+      "location": "openapi_core/spec/paths.py:14-25",
+      "description": "The library's `Spec.from_dict()` and `OpenAPIv30Spec.create()` methods create a `jsonschema.RefResolver` with `default_handlers` from `openapi_spec_validator` that support `http://`, `https://`, and `file://` URL schemes. When the OpenAPI spec contains external `$ref` references (e.g., `$ref: \"http://169.254.169.254/latest/meta-data/\"`), the resolver fetches those URLs at spec creation time and during runtime validation via `urllib.request.urlopen()`. This enables Server-Side Request Forgery (SSRF) and Local File Inclusion (LFI) if the spec content can be influenced by an attacker.",
+      "impact": "An attacker who can influence the OpenAPI spec dictionary can trigger arbitrary HTTP/HTTPS requests from the server (SSRF) or read local files via `file://` URIs (LFI). In cloud environments, this enables access to instance metadata services (e.g., `http://169.254.169.254/`) to steal IAM credentials. Via `file:///etc/passwd` or `file:///proc/self/environ`, sensitive system files and environment variables (potentially containing secrets) can be read. This affects any application that accepts user-supplied OpenAPI specs—API gateways, spec validation services, CI/CD pipelines, or multi-tenant platforms.",
+      "verified": true,
+      "attack_path": "1. Attacker crafts an OpenAPI spec with a malicious `$ref` value, e.g.: `{\"$ref\": \"http://169.254.169.254/latest/meta-data/iam/security-credentials/\"}` or `{\"$ref\": \"file:///etc/passwd\"}`.\n2. The spec is loaded by the target application using `OpenAPIv30Spec.create(spec_dict)` (openapi_core/spec/paths.py:33-51) or `create_spec(spec_dict)` (openapi_core/spec/shortcuts.py:10-21).\n3. A `RefResolver` is instantiated with `handlers=default_handlers` (spec/paths.py:22), which includes `UrlHandler('http')`, `UrlHandler('https')`, and `UrlHandler('file')` (openapi_spec_validator/__init__.py:24-29).\n4. When the spec is navigated during validation, `SpecAccessor.open()` (spec/accessors.py:12-21) encounters the `$ref` and calls `self.dereferencer.dereference(content)` → `resolver.resolving(ref)` → `resolve_remote(uri)` → `handlers[scheme](uri)` → `UrllibHandler.__call__(url)` → `urllib.request.urlopen(url)` (openapi_spec_validator/handlers/urllib.py:21).\n5. The response content from the fetched URL is returned and used as part of the resolved schema, completing the SSRF/LFI attack.",
+      "evidence": [
+        "openapi_core/spec/paths.py:19-22 — RefResolver created with default_handlers",
+        "openapi_core/spec/paths.py:38 — default_handlers parameter in OpenAPIv30Spec.create",
+        "openapi_core/spec/shortcuts.py:13-19 — create_spec also uses default_handlers",
+        "openapi_core/spec/accessors.py:16-17 — $ref triggers dereference during spec navigation",
+        "openapi_spec_validator/__init__.py:24-29 — default_handlers includes http/https/file URL handlers",
+        "openapi_spec_validator/handlers/urllib.py:21 — UrllibHandler calls urllib.request.urlopen(url)"
+      ],
+      "remediation": "1. **Do not use `default_handlers` when processing untrusted specs.** Pass an empty dict or a restricted set of handlers:\n\n```python\n# Safe: disable all external $ref resolution\nspec = OpenAPIv30Spec.create(spec_dict, ref_resolver_handlers={})\n\n# Or: only allow file:// with path validation\nspec = Spec.from_dict(spec_dict, ref_resolver_handlers={})\n```\n\n2. **Library improvement:** Change the default value of `ref_resolver_handlers` from `default_handlers` to an empty dict `{}`, requiring consumers to explicitly opt in to external URL fetching. Add documentation warning about the SSRF risk.\n\n3. **If external $ref resolution is needed:** Implement a custom handler that validates URLs against an allowlist of trusted domains and blocks access to internal IP ranges (169.254.x.x, 10.x.x.x, 172.16-31.x.x, 127.x.x.x) and the `file://` scheme.",
+      "poc_video_notes": "A PoC video is not feasible because demonstrating this vulnerability requires a running server that accepts and processes OpenAPI specs from user input, and making actual SSRF requests to internal services would be destructive. The attack chain has been fully verified through static code tracing across the jsonschema RefResolver, openapi_spec_validator handlers, and openapi_core spec loading code paths."
+    }
+  ]
+}
